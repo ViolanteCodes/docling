@@ -175,6 +175,46 @@ def test_deduplicate_cells_keeps_non_overlapping_cells() -> None:
     assert [cell.text for cell in result] == ["line-1", "line-2"]
 
 
+def test_deduplicate_cells_drops_small_cell_fully_contained_in_larger_one() -> None:
+    # Reproduces the real bug, exact bboxes from a live conversion of
+    # WetlandsTest.pdf (see DEBUG-CELL trace): a low-confidence OCR pass split one
+    # line into several small cells (this one, index 29, area ~420, text "Iletlandc
+    # are" -- garbled) while a separate, higher-confidence pass recognized the *same*
+    # line as a single larger cell (index 39, area ~4150, text "Wetlands are a
+    # valuable habitat type that are protected by state" -- correct) whose bbox fully
+    # contains cell 29's. IoU between them is only ~0.10 (the union is dominated by
+    # the much larger cell), well under the 0.5 IoU threshold, so the old IoU-only
+    # check let both survive into the assembled paragraph text. Containment ratio is
+    # 1.0 for this pair regardless of the size gap, so the dedup pass must catch it
+    # and keep only the higher-confidence cell.
+    processor = object.__new__(LayoutPostprocessor)
+    small = _positioned_text_cell(
+        29, (35.3, 654.3, 98.0, 661.0), text="Iletlandc are", confidence=0.546
+    )
+    large = _positioned_text_cell(
+        39,
+        (35.3, 652.7, 332.0, 666.7),
+        text="Wetlands are a valuable habitat type that are protected by state",
+        confidence=0.835,
+    )
+
+    result = processor._deduplicate_cells([small, large])
+
+    assert result == [large]
+
+
+def test_deduplicate_cells_keeps_small_cell_not_contained_in_larger_one() -> None:
+    # A small cell that merely sits near a larger one -- not substantially contained
+    # in it -- is genuinely distinct content and must not be dropped.
+    processor = object.__new__(LayoutPostprocessor)
+    small = _positioned_text_cell(0, (10, 10, 30, 20), text="small")
+    large = _positioned_text_cell(1, (200, 10, 400, 100), text="large")
+
+    result = processor._deduplicate_cells([small, large])
+
+    assert {cell.text for cell in result} == {"small", "large"}
+
+
 def test_cross_type_overlaps_removes_picture_coinciding_with_table() -> None:
     # The layout model proposes the same region as both a PICTURE and a TABLE.
     # The PICTURE (near-identical bbox, high IoU) must be removed; the TABLE kept.

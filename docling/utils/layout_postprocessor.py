@@ -591,16 +591,36 @@ class LayoutPostprocessor:
 
     _OVERLAPPING_CELL_IOU_THRESHOLD = 0.5
 
+    # A small cell fully (or almost fully) covered by a much larger one scores a low
+    # IoU purely because the union is dominated by the larger box's area — IoU alone
+    # under-detects containment when the two boxes differ a lot in size. This is a
+    # containment ratio (intersection / smaller box's own area) instead, which stays
+    # at 1.0 regardless of size disparity when one box is fully inside the other.
+    _CONTAINMENT_RATIO_THRESHOLD = 0.8
+
     def _deduplicate_cells(self, cells: list[TextCell]) -> list[TextCell]:
         """Ensure each cell appears only once, maintaining order of first appearance.
 
         Two passes: exact `cell.index` repeats (the same cell reappearing in a
-        combined list, e.g. after a cluster merge), then bbox-IoU overlap. The
-        second pass matters because two different OCR detection passes over the
-        same cluster (e.g. a low-confidence-region retry) index their cells
-        independently of each other — an index-only check never catches a retry
-        pass re-detecting a line the first pass already got, and the cluster's
+        combined list, e.g. after a cluster merge), then geometric overlap (IoU or
+        containment). The overlap pass matters because two different OCR detection
+        passes over the same cluster (e.g. a low-confidence-region retry, or a
+        low-quality first pass alongside a higher-quality second pass) index their
+        cells independently of each other — an index-only check never catches a
+        retry pass re-detecting a line the first pass already got, and the cluster's
         assembled text ends up with that line's content twice.
+
+        Plain IoU alone misses one real shape this takes: confirmed on
+        WetlandsTest.pdf, a low-confidence OCR pass split one line into several small
+        cells (e.g. one word-run cell, index 29, bbox area ~420) while a separate,
+        higher-confidence pass recognized the *same* line as a single larger cell
+        (index 39, bbox area ~4150, fully containing cell 29's bbox). Cell 29 is
+        entirely inside cell 39, but IoU = intersection / union is only ~0.10 there
+        (union is dominated by the much larger cell), well under the 0.5 threshold —
+        so both survived into the assembled text, once as the low-confidence pass's
+        garbled reading and once as the high-confidence pass's correct one. Containment
+        ratio catches this regardless of the size gap (it's 1.0 for cell 29 here), so
+        it's checked alongside IoU; either clearing its own threshold triggers dedup.
         """
         seen_ids = set()
         unique_cells = []
@@ -616,12 +636,17 @@ class LayoutPostprocessor:
             for j in range(i + 1, len(unique_cells)):
                 if not keep[j]:
                     continue
-                iou = (
-                    unique_cells[i]
-                    .rect.to_bounding_box()
-                    .intersection_over_union(unique_cells[j].rect.to_bounding_box())
+                bbox_i = unique_cells[i].rect.to_bounding_box()
+                bbox_j = unique_cells[j].rect.to_bounding_box()
+                iou = bbox_i.intersection_over_union(bbox_j)
+                containment = max(
+                    bbox_i.intersection_over_self(bbox_j),
+                    bbox_j.intersection_over_self(bbox_i),
                 )
-                if iou > self._OVERLAPPING_CELL_IOU_THRESHOLD:
+                if (
+                    iou > self._OVERLAPPING_CELL_IOU_THRESHOLD
+                    or containment > self._CONTAINMENT_RATIO_THRESHOLD
+                ):
                     if unique_cells[i].confidence >= unique_cells[j].confidence:
                         keep[j] = False
                     else:
