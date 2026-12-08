@@ -1,6 +1,7 @@
 import bisect
 import logging
 import sys
+import unicodedata
 from collections import defaultdict
 
 from docling_core.types.doc import BoundingBox, CoordOrigin, DocItemLabel, Size
@@ -636,6 +637,9 @@ class LayoutPostprocessor:
             for j in range(i + 1, len(unique_cells)):
                 if not keep[j]:
                     continue
+                # Native cells never duplicate each other; only OCR re-reads text.
+                if not (unique_cells[i].from_ocr or unique_cells[j].from_ocr):
+                    continue
                 bbox_i = unique_cells[i].rect.to_bounding_box()
                 bbox_j = unique_cells[j].rect.to_bounding_box()
                 iou = bbox_i.intersection_over_union(bbox_j)
@@ -723,6 +727,11 @@ class LayoutPostprocessor:
 
         return clusters
 
+    def _is_upright_ltr_cell(self, cell: TextCell) -> bool:
+        return cell.rect.angle_360 % 360 == 0 and not any(
+            unicodedata.bidirectional(ch) in ("R", "AL") for ch in cell.text
+        )
+
     def _sort_cells(self, cells: list[TextCell]) -> list[TextCell]:
         """Sort cells in reading order: top-to-bottom rows, left-to-right within a row.
 
@@ -755,6 +764,15 @@ class LayoutPostprocessor:
         """
         if not cells:
             return []
+
+        # Source order can only be wrong where OCR added cells, and position only
+        # gives reading order for upright, left-to-right text. Everything else
+        # keeps the order its source reported.
+        if not (
+            any(c.from_ocr for c in cells)
+            and all(self._is_upright_ltr_cell(c) for c in cells)
+        ):
+            return sorted(cells, key=lambda c: c.index)
 
         def _row_bounds(cell: TextCell) -> tuple[float, float]:
             bbox = cell.rect.to_bounding_box()

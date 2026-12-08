@@ -1,3 +1,4 @@
+import pytest
 from docling_core.types.doc import CoordOrigin, DocItemLabel
 from docling_core.types.doc.page import BoundingRectangle, TextCell
 
@@ -258,3 +259,68 @@ def test_cross_type_overlaps_keeps_small_picture_inside_table() -> None:
 
     ids = {c.id for c in result}
     assert ids == {1, 2}
+
+
+@pytest.mark.parametrize("from_ocr, text", [(False, "word"), (True, "שלום")])
+def test_sort_cells_keeps_source_order_for_native_and_rtl_text(
+    from_ocr: bool, text: str
+) -> None:
+    processor = object.__new__(LayoutPostprocessor)
+    cells = [
+        _positioned_text_cell(0, (60, 10, 100, 20), text=text),
+        _positioned_text_cell(1, (10, 10, 50, 20), text=text),
+    ]
+    for cell in cells:
+        cell.from_ocr = from_ocr
+
+    assert [cell.index for cell in processor._sort_cells(cells)] == [0, 1]
+
+
+def test_sort_cells_keeps_source_order_for_rotated_ocr_text() -> None:
+    processor = object.__new__(LayoutPostprocessor)
+    cells = [
+        _positioned_text_cell(0, (60, 10, 100, 20)),
+        _positioned_text_cell(1, (10, 10, 50, 20)),
+    ]
+    for cell in cells:
+        r = cell.rect
+        # Turn the rectangle upside down.
+        cell.rect = BoundingRectangle(
+            r_x0=r.r_x2,
+            r_y0=r.r_y2,
+            r_x1=r.r_x3,
+            r_y1=r.r_y3,
+            r_x2=r.r_x0,
+            r_y2=r.r_y0,
+            r_x3=r.r_x1,
+            r_y3=r.r_y1,
+            coord_origin=r.coord_origin,
+        )
+
+    assert [cell.index for cell in processor._sort_cells(cells)] == [0, 1]
+
+
+def test_sort_cells_orders_mixed_native_and_ocr_cells_by_position() -> None:
+    processor = object.__new__(LayoutPostprocessor)
+    cells = [
+        _positioned_text_cell(0, (10, 30, 100, 40)),
+        _positioned_text_cell(9, (10, 10, 100, 20)),
+    ]
+    cells[0].from_ocr = False
+
+    assert [cell.index for cell in processor._sort_cells(cells)] == [9, 0]
+
+
+@pytest.mark.parametrize("first_from_ocr, kept", [(True, 1), (False, 2)])
+def test_deduplicate_cells_only_when_ocr_is_involved(
+    first_from_ocr: bool, kept: int
+) -> None:
+    processor = object.__new__(LayoutPostprocessor)
+    cells = [
+        _positioned_text_cell(0, (10, 10, 100, 20)),
+        _positioned_text_cell(1, (10, 10, 100, 20)),
+    ]
+    cells[0].from_ocr = first_from_ocr
+    cells[1].from_ocr = False
+
+    assert len(processor._deduplicate_cells(cells)) == kept
